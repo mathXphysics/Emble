@@ -127,7 +127,7 @@ int run_uci() {
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line == "uci") {
-            std::cout << "id name Emble 6.4.10" << std::endl;
+            std::cout << "id name Emble 10.0" << std::endl;
             std::cout << "id author Malte Freiherr" << std::endl;
             std::cout << "option name Hash type spin default 128 min 1 max 4096" << std::endl;
             std::cout << "option name Threads type spin default 1 min 1 max 64" << std::endl;
