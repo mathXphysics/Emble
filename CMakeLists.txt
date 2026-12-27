@@ -33,7 +33,7 @@ add_executable(Chess_Engine main.cpp uci.cpp ${ENGINE_CORE})
 target_link_libraries(Chess_Engine PRIVATE Threads::Threads)
 target_link_options(Chess_Engine PRIVATE -static-libgcc -static-libstdc++)
 # Testwerkzeuge und Tuning-Werkzeuge. Sie werden nur gebaut, wenn explizit angefordert
-# (z.B. Ziel "tuner" in CLion waehlen) und nur angelegt, wenn die Quelldateien im Projekt
+# (z.B. Ziel "tuner" in CLion wälen) und nur angelegt, wenn die Quelldateien im Projekt
 # liegen -- fehlen die Ordner tests/ oder tools/, baut die Engine trotzdem normal.
 function(add_tool name source)
     # Die Datei wird in tools/ bzw. tests/ gesucht, ersatzweise direkt im Projektordner.
