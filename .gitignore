@@ -1,5 +1,10 @@
-__pycache__/
+﻿cmake-build-*/
 build/
-dist/
-cutechess.cli.exe
-magic_cache.pkl
+.idea/
+*.exe
+*.dll
+*.out
+*.obj
+*.o
+books/
+sprt_partien/
