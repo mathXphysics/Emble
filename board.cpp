@@ -25,6 +25,7 @@ Board::Board(const std::string& fen) {
     init_derived_state();
     compute_material_and_phase(*this, mg_score, eg_score, phase);
     hash = compute_hash(*this);
+    pawn_hash = compute_pawn_hash(*this);
     position_history.push_back(hash);
 
 }
@@ -104,7 +105,7 @@ void Board::setup_from_fen(const std::string& fen) {
 
     int ply_count = (fullmove_part - 1) * 2;
     if (side_to_move == BLACK) ply_count += 1;
-    history.assign(ply_count, UndoInfo{0, 0, -1, 0, 0});
+    history.assign(ply_count, UndoInfo{0, 0, -1, 0, 0, 0});
 }
 
 void Board::recompute_occupancy() {

@@ -2,6 +2,7 @@
 #include <memory>
 #include <thread>
 #include "engine.h"
+#include "syzygy.h"
 #include "moves.h"
 #include "attacks.h"
 #include "magic.h"
@@ -259,13 +260,11 @@ void compute_material_and_phase(const Board& board, double& mg_out, double& eg_o
     phase_out = phase;
 }
 
-// Entspricht _get_piece_type_idx: welcher der 5 Figurentypen (P,N,B,R,Q) steht auf t?
-// Rueckgabe 1..5, oder 0 wenn keiner (z.B. leeres Feld/Koenig).
-static int piece_type_idx(const Bitboard bbs[5], int t) {
-    for (int i = 0; i < 5; i++) {
-        if ((bbs[i] >> t) & 1ULL) return i + 1;
-    }
-    return 0;
+// Index in die Bedrohungs-Tabellen fuer die angegriffene Figur auf t: 1..5 = Bauer..Dame, 0 = Koenig.
+// Nur fuer Felder mit einer gegnerischen Figur aufrufen.
+static int piece_type_idx(const Board& board, int t) {
+    static constexpr int INDEX[7] = {1, 2, 3, 4, 5, 0, 0};
+    return INDEX[board.piece_at_sq[t]];
 }
 
 
@@ -558,32 +557,32 @@ double bewerte_material(const Board& board) {
                                       board.bitboards[WHITE][QUEEN]};
 
     { Bitboard bb = white_pawn_atk & b_occ & ~black_safe_pawn_atk;
-      while (bb) { int t = lsb_index(bb); bb &= bb - 1; material -= THREAT_BY_MINOR[piece_type_idx(black_piece_types, t)]; } }
+      while (bb) { int t = lsb_index(bb); bb &= bb - 1; material -= THREAT_BY_MINOR[piece_type_idx(board, t)]; } }
     { Bitboard bb = black_pawn_atk & w_occ & ~white_safe_pawn_atk;
-      while (bb) { int t = lsb_index(bb); bb &= bb - 1; material += THREAT_BY_MINOR[piece_type_idx(white_piece_types, t)]; } }
+      while (bb) { int t = lsb_index(bb); bb &= bb - 1; material += THREAT_BY_MINOR[piece_type_idx(board, t)]; } }
 
     { Bitboard bb = white_minor_t;
       while (bb) { int s = lsb_index(bb); bb &= bb - 1;
           Bitboard atk = ((board.bitboards[WHITE][KNIGHT] >> s) & 1) ? KNIGHT_ATTACKS[s] : bishop_atk_by_sq[s];
           Bitboard targets = atk & b_occ & ~black_safe_pawn_atk;
-          while (targets) { int t = lsb_index(targets); targets &= targets - 1; material -= THREAT_BY_MINOR[piece_type_idx(black_piece_types, t)]; }
+          while (targets) { int t = lsb_index(targets); targets &= targets - 1; material -= THREAT_BY_MINOR[piece_type_idx(board, t)]; }
       } }
     { Bitboard bb = black_minor_t;
       while (bb) { int s = lsb_index(bb); bb &= bb - 1;
           Bitboard atk = ((board.bitboards[BLACK][KNIGHT] >> s) & 1) ? KNIGHT_ATTACKS[s] : bishop_atk_by_sq[s];
           Bitboard targets = atk & w_occ & ~white_safe_pawn_atk;
-          while (targets) { int t = lsb_index(targets); targets &= targets - 1; material += THREAT_BY_MINOR[piece_type_idx(white_piece_types, t)]; }
+          while (targets) { int t = lsb_index(targets); targets &= targets - 1; material += THREAT_BY_MINOR[piece_type_idx(board, t)]; }
       } }
 
     { Bitboard bb = white_rook_t;
       while (bb) { int s = lsb_index(bb); bb &= bb - 1;
           Bitboard targets = rook_atk_by_sq[s] & b_occ & ~black_safe_pawn_atk;
-          while (targets) { int t = lsb_index(targets); targets &= targets - 1; material -= THREAT_BY_ROOK[piece_type_idx(black_piece_types, t)]; }
+          while (targets) { int t = lsb_index(targets); targets &= targets - 1; material -= THREAT_BY_ROOK[piece_type_idx(board, t)]; }
       } }
     { Bitboard bb = black_rook_t;
       while (bb) { int s = lsb_index(bb); bb &= bb - 1;
           Bitboard targets = rook_atk_by_sq[s] & w_occ & ~white_safe_pawn_atk;
-          while (targets) { int t = lsb_index(targets); targets &= targets - 1; material += THREAT_BY_ROOK[piece_type_idx(white_piece_types, t)]; }
+          while (targets) { int t = lsb_index(targets); targets &= targets - 1; material += THREAT_BY_ROOK[piece_type_idx(board, t)]; }
       } }
 
     Bitboard white_atk_all = 0;
@@ -701,6 +700,12 @@ static constexpr double MATE_THRESHOLD = MATE_VALUE - 1000.0;
 static constexpr int HISTORY_MAX = 500000;
 // Bewertungen sind in Bauerneinheiten (1.0 = 100 cp). Ein Nullfenster ist deshalb 0.01 breit, nicht 1.
 static constexpr double NULL_WINDOW = 0.01;
+
+// History mit "Gravitation": je naeher ein Eintrag an der Grenze ist, desto weniger bewegt ihn ein weiterer
+// Bonus in dieselbe Richtung. So bleibt er in +-HISTORY_LIMIT und vergisst alte Ergebnisse von selbst.
+static constexpr int HISTORY_LIMIT = 16384;
+static inline void history_update(int& h, int bonus) { h += bonus - h * std::abs(bonus) / HISTORY_LIMIT; }
+static inline int history_bonus(int depth) { return std::min(170 * depth - 100, 1600); }
 static constexpr double DELTA_MARGIN = 2.0;   // in Bauerneinheiten
 
 static const int MVV_LVA_VALUE[6] = {1, 3, 3, 5, 9, 0};   // PAWN..KING
@@ -774,18 +779,17 @@ struct SearchWorker {
     static constexpr int EVAL_CACHE_BITS = 18;
     static constexpr int EVAL_CACHE_SIZE = 1 << EVAL_CACHE_BITS;
     static constexpr uint64_t EVAL_CACHE_MASK = EVAL_CACHE_SIZE - 1;
-    uint64_t EVAL_CACHE_HASH[EVAL_CACHE_SIZE];
-    double   EVAL_CACHE_VALUE[EVAL_CACHE_SIZE];
-    uint8_t  EVAL_CACHE_USED[EVAL_CACHE_SIZE];
+    struct EvalEntry { uint64_t key; double value; };   // key 0 = leer
+    EvalEntry EVAL_CACHE[EVAL_CACHE_SIZE];
 
     double eval_cached(const Board& board) {
         uint64_t key = board.hash;
         uint64_t idx = key & EVAL_CACHE_MASK;
-        if (EVAL_CACHE_USED[idx] && EVAL_CACHE_HASH[idx] == key) return EVAL_CACHE_VALUE[idx];
+        EvalEntry& e = EVAL_CACHE[idx];
+        if (e.key == key) return e.value;
         double v = bewerte_material(board);
-        EVAL_CACHE_HASH[idx] = key;
-        EVAL_CACHE_VALUE[idx] = v;
-        EVAL_CACHE_USED[idx] = 1;
+        e.key = key;
+        e.value = v;
         return v;
     }
 
@@ -1238,7 +1242,7 @@ struct SearchWorker {
 
         double stand_pat = eval_cached(board);
         if (color != BLACK) stand_pat = -stand_pat;
-        uint64_t corr_idx_qs = compute_pawn_hash(board) & CORR_HIST_MASK;
+        uint64_t corr_idx_qs = board.pawn_hash & CORR_HIST_MASK;
         stand_pat += CORRECTION_HISTORY[own_idx][corr_idx_qs];
 
         if (stand_pat >= beta) {
@@ -1359,6 +1363,11 @@ struct SearchWorker {
         if (board.halfmove_clock >= 100) return 0.0;
         if (is_repetition_draw(board, ROOT_HISTORY_SIZE)) return 0.0;
         if (is_insufficient_material(board)) return 0.0;
+
+        // Endspieltabellen: Das Ergebnis ist exakt, hier muss nicht weitergesucht werden.
+        int tb_wdl;
+        if (syzygy_probe_wdl(board, tb_wdl)) return tb_wdl == 0 ? 0.0 : tb_wdl * (SYZYGY_WIN - ply * 0.01);
+
         if (ply >= 127) {
             double v = eval_cached(board);
             return (color == BLACK) ? v : -v;
@@ -1394,7 +1403,7 @@ struct SearchWorker {
         } else {
             double raw_eval = eval_cached(board);
             raw_eval = (color == BLACK) ? raw_eval : -raw_eval;
-            corr_idx = compute_pawn_hash(board) & CORR_HIST_MASK;
+            corr_idx = board.pawn_hash & CORR_HIST_MASK;
             has_corr_idx = true;
             static_eval = raw_eval + CORRECTION_HISTORY[own_idx][corr_idx];
         }
@@ -1556,7 +1565,7 @@ struct SearchWorker {
                 } else if (depth <= 5) {
                     int threat_idx_lmp = (((opp_attacks_bb >> from_sq_pv) & 1) ? 2 : 0)
                                         + (((opp_attacks_bb >> to_sq_pv) & 1) ? 1 : 0);
-                    if (HISTORY[from_sq_pv][to_sq_pv][threat_idx_lmp] < -depth * 400) pruned = true;
+                    if (HISTORY[from_sq_pv][to_sq_pv][threat_idx_lmp] < -depth * 2000) pruned = true;
                 }
             }
 
@@ -1617,6 +1626,14 @@ struct SearchWorker {
                     int reduction = LMR_TABLE[std::min(new_depth, 63)][std::min(move_index, 63)];
                     if (cut_node) reduction += 1;
                     if (!improving) reduction += 1;
+                    if (is_pv) reduction -= 1;   // Hauptvariante vorsichtiger reduzieren
+                    // Ruhige Zuege mit guter History weniger, mit schlechter staerker reduzieren.
+                    const int threat_idx_lmr = (((opp_attacks_bb >> from_sq) & 1) ? 2 : 0)
+                                             + (((opp_attacks_bb >> to_sq) & 1) ? 1 : 0);
+                    int stat = HISTORY[from_sq][to_sq][threat_idx_lmr] + CONT_HISTORY[mv_piece(move)][to_sq];
+                    if (prev_piece != -1) stat += CONT_HIST_PREV[prev_piece][prev_to][mv_piece(move)][to_sq];
+                    reduction -= std::clamp(stat / 12000, -2, 2);
+                    reduction = std::max(reduction, 0);
                     reduced_depth = std::max(1, new_depth - reduction);
                 } else {
                     reduced_depth = new_depth;
@@ -1624,7 +1641,13 @@ struct SearchWorker {
 
                 score_result = -negamax(board, reduced_depth, next_color, -alpha - NULL_WINDOW, -alpha, false, ply + 1, true,
                                          move, prev_move, new_ext_count);
-                if (score_result > alpha) {
+                // PVS in drei Stufen: erst bei voller Tiefe mit Nullfenster bestaetigen, erst dann mit
+                // offenem Fenster (nur in der Hauptvariante noetig).
+                if (score_result > alpha && reduced_depth < new_depth) {
+                    score_result = -negamax(board, new_depth, next_color, -alpha - NULL_WINDOW, -alpha, false, ply + 1, !cut_node,
+                                             move, prev_move, new_ext_count);
+                }
+                if (score_result > alpha && is_pv) {
                     score_result = -negamax(board, new_depth, next_color, -beta, -alpha, false, ply + 1, false,
                                              move, prev_move, new_ext_count);
                 }
@@ -1650,39 +1673,20 @@ struct SearchWorker {
                     }
                     int threat_idx_upd = (((opp_attacks_bb >> from_sq) & 1) ? 2 : 0)
                                         + (((opp_attacks_bb >> to_sq) & 1) ? 1 : 0);
-                    HISTORY[from_sq][to_sq][threat_idx_upd] += depth * depth;
-                    if (HISTORY[from_sq][to_sq][threat_idx_upd] > HISTORY_MAX) HISTORY[from_sq][to_sq][threat_idx_upd] = HISTORY_MAX;
-                    int piece_moved = mv_piece(move);
-                    CONT_HISTORY[piece_moved][to_sq] += depth * depth;
-                    if (CONT_HISTORY[piece_moved][to_sq] > HISTORY_MAX) CONT_HISTORY[piece_moved][to_sq] = HISTORY_MAX;
-                    if (prev_piece != -1) {
-                        CONT_HIST_PREV[prev_piece][prev_to][piece_moved][to_sq] += depth * depth;
-                        if (CONT_HIST_PREV[prev_piece][prev_to][piece_moved][to_sq] > HISTORY_MAX)
-                            CONT_HIST_PREV[prev_piece][prev_to][piece_moved][to_sq] = HISTORY_MAX;
-                    }
-                    if (prev_piece2 != -1) {
-                        CONT_HIST_PREV2[prev_piece2][prev_to2][piece_moved][to_sq] += depth * depth;
-                        if (CONT_HIST_PREV2[prev_piece2][prev_to2][piece_moved][to_sq] > HISTORY_MAX)
-                            CONT_HIST_PREV2[prev_piece2][prev_to2][piece_moved][to_sq] = HISTORY_MAX;
-                    }
+                    const int bonus = history_bonus(depth);
+                    const int piece_moved = mv_piece(move);
+                    history_update(HISTORY[from_sq][to_sq][threat_idx_upd], bonus);
+                    history_update(CONT_HISTORY[piece_moved][to_sq], bonus);
+                    if (prev_piece != -1) history_update(CONT_HIST_PREV[prev_piece][prev_to][piece_moved][to_sq], bonus);
+                    if (prev_piece2 != -1) history_update(CONT_HIST_PREV2[prev_piece2][prev_to2][piece_moved][to_sq], bonus);
                     for (int qi = 0; qi < quiet_tried_count; qi++) {
                         QuietTried& qt = quiet_tried[qi];
                         int threat_idx_q = (((opp_attacks_bb >> qt.from_sq) & 1) ? 2 : 0)
                                           + (((opp_attacks_bb >> qt.to_sq) & 1) ? 1 : 0);
-                        HISTORY[qt.from_sq][qt.to_sq][threat_idx_q] -= depth * depth / 2;
-                        if (HISTORY[qt.from_sq][qt.to_sq][threat_idx_q] < -HISTORY_MAX) HISTORY[qt.from_sq][qt.to_sq][threat_idx_q] = -HISTORY_MAX;
-                        CONT_HISTORY[qt.piece][qt.to_sq] -= depth * depth / 2;
-                        if (CONT_HISTORY[qt.piece][qt.to_sq] < -HISTORY_MAX) CONT_HISTORY[qt.piece][qt.to_sq] = -HISTORY_MAX;
-                        if (prev_piece != -1) {
-                            CONT_HIST_PREV[prev_piece][prev_to][qt.piece][qt.to_sq] -= depth * depth / 2;
-                            if (CONT_HIST_PREV[prev_piece][prev_to][qt.piece][qt.to_sq] < -HISTORY_MAX)
-                                CONT_HIST_PREV[prev_piece][prev_to][qt.piece][qt.to_sq] = -HISTORY_MAX;
-                        }
-                        if (prev_piece2 != -1) {
-                            CONT_HIST_PREV2[prev_piece2][prev_to2][qt.piece][qt.to_sq] -= depth * depth / 2;
-                            if (CONT_HIST_PREV2[prev_piece2][prev_to2][qt.piece][qt.to_sq] < -HISTORY_MAX)
-                                CONT_HIST_PREV2[prev_piece2][prev_to2][qt.piece][qt.to_sq] = -HISTORY_MAX;
-                        }
+                        history_update(HISTORY[qt.from_sq][qt.to_sq][threat_idx_q], -bonus);
+                        history_update(CONT_HISTORY[qt.piece][qt.to_sq], -bonus);
+                        if (prev_piece != -1) history_update(CONT_HIST_PREV[prev_piece][prev_to][qt.piece][qt.to_sq], -bonus);
+                        if (prev_piece2 != -1) history_update(CONT_HIST_PREV2[prev_piece2][prev_to2][qt.piece][qt.to_sq], -bonus);
                     }
                 } else {
                     int to_sq = mv_to(move);
@@ -1690,10 +1694,10 @@ struct SearchWorker {
                     int captured_now = mv_captured(move);
                     int flag_now = mv_flag(move);
                     int captured_type_now = (flag_now == EN_PASSANT) ? PAWN : captured_now;
-                    CAPTURE_HISTORY[piece_moved][to_sq][captured_type_now] += depth * depth;
+                    history_update(CAPTURE_HISTORY[piece_moved][to_sq][captured_type_now], history_bonus(depth));
                     for (int ci2 = 0; ci2 < captures_tried_count; ci2++) {
                         CaptureTried& ct = captures_tried[ci2];
-                        CAPTURE_HISTORY[ct.piece][ct.to_sq][ct.captured_type] -= depth * depth / 2;
+                        history_update(CAPTURE_HISTORY[ct.piece][ct.to_sq][ct.captured_type], -history_bonus(depth));
                     }
                 }
                 return true;
@@ -1932,7 +1936,7 @@ void refresh_eval_tables() {
     init_threat_tables();
     rebuild_value_tables();
     for (auto& w : WORKERS)
-        for (int i = 0; i < SearchWorker::EVAL_CACHE_SIZE; i++) w->EVAL_CACHE_USED[i] = 0;
+        for (int i = 0; i < SearchWorker::EVAL_CACHE_SIZE; i++) w->EVAL_CACHE[i].key = 0;
 }
 
 void set_thread_count(int n) {
@@ -1947,6 +1951,15 @@ void set_thread_count(int n) {
 
 uint32_t choose_move_iterative(Board& board, int color, int max_depth, double time_limit, InfoCallback info_callback,
                                 double max_extra_time, double soft_time) {
+    // Stellung in den Endspieltabellen: Der Zug steht fest, es muss nicht gesucht werden.
+    uint32_t tb_move;
+    int tb_wdl;
+    if (syzygy_probe_root(board, tb_move, tb_wdl)) {
+        NODE_COUNT = 0;
+        if (info_callback) info_callback(1, tb_wdl * SYZYGY_WIN, 0, 0, tb_move);
+        return tb_move;
+    }
+
     TT_GENERATION++;
     STOP_HELPERS = false;
 

@@ -292,7 +292,7 @@ void make_move(Board& board, uint32_t move) {
     int captured_square = mv_capsq(move);
     int opp = color ^ 1;
 
-    board.history.push_back(UndoInfo{move, board.castling_rights, board.ep_square, board.halfmove_clock, board.hash});
+    board.history.push_back(UndoInfo{move, board.castling_rights, board.ep_square, board.halfmove_clock, board.hash, board.pawn_hash});
 
     uint64_t h = board.hash;
     int old_cr = board.castling_rights;
@@ -351,6 +351,13 @@ void make_move(Board& board, uint32_t move) {
     board.hash = h;
     board.position_history.push_back(h);
 
+    // Bauern-Hash: aendert sich nur, wenn ein Bauer zieht, geschlagen wird oder umwandelt.
+    if (piece == PAWN) {
+        board.pawn_hash ^= ZOBRIST_PIECE[color][PAWN][from_sq];
+        if (promotion == NONE_PIECE) board.pawn_hash ^= ZOBRIST_PIECE[color][PAWN][to_sq];
+    }
+    if (captured_piece == PAWN) board.pawn_hash ^= ZOBRIST_PIECE[opp][PAWN][captured_square];
+
     if (piece == PAWN || has_capture) board.halfmove_clock = 0;
     else board.halfmove_clock++;
 
@@ -365,6 +372,7 @@ void unmake_move(Board& board) {
     // gepushte Eintrag ist immer exakt der Hash der rueckgaengig gemachten Stellung.
     board.position_history.pop_back();
     board.hash = undo.hash;
+    board.pawn_hash = undo.pawn_hash;
 
     uint32_t move = undo.move;
     int from_sq = mv_from(move);

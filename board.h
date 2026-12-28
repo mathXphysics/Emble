@@ -35,6 +35,7 @@ struct UndoInfo {
     int ep_square;
     int halfmove_clock;
     uint64_t hash;
+    uint64_t pawn_hash;
 };
 
 struct Board {
@@ -52,6 +53,7 @@ struct Board {
     std::vector<UndoInfo> history;
 
     uint64_t hash;
+    uint64_t pawn_hash = 0;   // Zobrist-Hash nur der Bauern, wird in make_move mitgefuehrt
     std::vector<uint64_t> position_history;
 
     double mg_score = 0.0;

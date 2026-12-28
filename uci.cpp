@@ -11,6 +11,7 @@
 #include "moves.h"
 #include "engine.h"
 #include "book.h"
+#include "syzygy.h"
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -127,7 +128,7 @@ int run_uci() {
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line == "uci") {
-            std::cout << "id name Emble 10.0" << std::endl;
+            std::cout << "id name Emble 10.4" << std::endl;
             std::cout << "id author Malte Freiherr" << std::endl;
             std::cout << "option name Hash type spin default 128 min 1 max 4096" << std::endl;
             std::cout << "option name Threads type spin default 1 min 1 max 64" << std::endl;
@@ -153,6 +154,9 @@ int run_uci() {
                     set_hash_size_mb(std::clamp(std::stoi(value), 1, 4096));
                 } else if (name == "Threads" && !value.empty()) {
                     set_thread_count(std::stoi(value));
+                } else if (name == "SyzygyPath") {
+                    const int largest = syzygy_init(value);
+                    std::cout << "info string Syzygy: bis zu " << largest << " Steine" << std::endl;
                 } else if (name == "Move Overhead" && !value.empty()) {
                     move_overhead_ms = std::clamp(std::stoi(value), 0, 5000);
                 }
