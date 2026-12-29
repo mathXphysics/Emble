@@ -1410,19 +1410,30 @@ struct SearchWorker {
         STATIC_EVAL[ply] = static_eval;
         bool improving = (!in_check_now) && ply >= 2 && static_eval > STATIC_EVAL[ply - 2];
 
+        // Der TT-Wert ist oft genauer als die statische Bewertung. Passt seine Schranke, wird fuer die
+        // Pruning-Entscheidungen er benutzt.
+        double prune_eval = static_eval;
+        if (idx != -1 && !in_check_now && tt_move != NO_MOVE) {
+            const double v = score_from_tt(TT[idx].score, ply);
+            const int bound = TT[idx].bound;
+            if (std::fabs(v) < MATE_THRESHOLD && (bound == 0 || (bound == 1 && v > prune_eval) || (bound == 2 && v < prune_eval)))
+                prune_eval = v;
+        }
+
         // Reverse Futility Pruning
         if (depth <= 6 && !in_check_now && !is_null_move && !is_pv &&
             std::fabs(alpha) < MATE_THRESHOLD && std::fabs(beta) < MATE_THRESHOLD) {
             double rfp_margin = (improving ? 0.9 : 1.3) * depth;
-            if (static_eval - rfp_margin >= beta) return static_eval;
+            if (prune_eval - rfp_margin >= beta) return prune_eval;
         }
 
         // Null-Move-Pruning
-        if (depth >= 4 && !in_check_now && !is_null_move && !is_pv &&
+        if (depth >= 3 && !in_check_now && !is_null_move && !is_pv && prune_eval >= beta &&
             piece_count_nm > 6 && has_major_piece && std::fabs(beta) < MATE_THRESHOLD) {
-            int r = std::min(3, depth / 3 + 1);
+            // Reduktion waechst mit der Tiefe und damit, wie weit die Bewertung ueber beta liegt.
+            const int r = 3 + depth / 4 + std::clamp(static_cast<int>((prune_eval - beta) / 2.0), 0, 2);
             make_null_move(board);
-            double null_score = -negamax(board, depth - 1 - r, next_color, -beta, -beta + NULL_WINDOW,
+            double null_score = -negamax(board, std::max(0, depth - 1 - r), next_color, -beta, -beta + NULL_WINDOW,
                                           true, ply + 1, true, NO_MOVE, NO_MOVE, ext_count);
             unmake_null_move(board);
             if (null_score >= beta) return beta;
@@ -1590,11 +1601,13 @@ struct SearchWorker {
 
             if (pruned) { move_index++; return false; }
 
+            // Vor dem Zug merken, ob er laut SEE Material verliert (fuer die Schach-Verlaengerung).
+            const bool loses_material = is_capture ? see_cache.get_or_zero(move) < 0 : SEE_quiet(board, move) < 0;
             make_move(board, move);
             int new_depth = depth - 1;
             bool gives_check_now = is_in_check(board, board.side_to_move);
             int new_ext_count = ext_count;
-            if (gives_check_now && ply < 64 && new_ext_count < MAX_EXTENSIONS) {
+            if (gives_check_now && !loses_material && ply < 64 && new_ext_count < MAX_EXTENSIONS) {
                 new_depth += 1;
                 new_ext_count += 1;
             }
